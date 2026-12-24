@@ -1,3 +1,4 @@
+
 # SGTM Changes Automation
 
 ## 1. Project Overview
@@ -18,8 +19,8 @@ The program consists of seven phases:
 | Phase 2: Download Docker Images | Downloads both Docker images and saves them as TAR files. |
 | Phase 3: Extract Docker Filesystems | Creates temporary containers and exports their filesystems without starting the SGTM application. |
 | Phase 4: Compare Filesystems | Identifies added, deleted, modified, and unchanged files. Results are saved in JSON format. |
-| Phase 5: Format Modified JavaScript Files | Copies modified JavaScript files and formats them using Prettier. |
-| Phase 6: Compare JavaScript Code | Identifies actual code differences and generates `.diff` files. |
+| Phase 5: Format Modified JavaScript Files | Copies modified JavaScript files and formats the copies using Prettier. |
+| Phase 6: Compare JavaScript Code | Compares formatted JavaScript files, identifies code differences, and generates `.diff` files. |
 | Phase 7: Generate Word Report | Generates a Word report containing filesystem and JavaScript comparison results. |
 
 ## 3. Technologies Used
@@ -114,6 +115,7 @@ Individual phases can also be executed using the available command-line options:
 
 | Command | Description |
 |---|---|
+| `python main.py --get-release-info` | Runs Phase 1. |
 | `python main.py --download-images` | Runs Phase 2. |
 | `python main.py --extract-filesystems` | Runs Phase 3. |
 | `python main.py --compare-filesystems` | Runs Phase 4. |
@@ -121,7 +123,7 @@ Individual phases can also be executed using the available command-line options:
 | `python main.py --compare-code` | Runs Phase 6. |
 | `python main.py --generate-document` | Runs Phase 7. |
 
-Note: Individual phases require their necessary input files from earlier phases.
+**Note:** Individual phases require their necessary input files from earlier phases. Running an individual phase does not automatically execute its prerequisite phases.
 
 ## 8. Generated Outputs
 
@@ -140,12 +142,12 @@ Generated folders are excluded from Git because they can be recreated by running
 
 ## 9. Important Considerations
 
-- **Exact Version Identification:** SHA256 digests identify the exact Docker images.
-- **No Application Startup:** Temporary containers are created only to export their filesystems.
-- **Preserving Original Files:** Original extracted JavaScript files remain unchanged during formatting.
+- **Exact Version Identification:** SHA256 digests identify the exact Docker images being compared.
+- **No Application Startup:** Temporary containers are created only to export their filesystems. The SGTM application itself is not started.
+- **Preserving Original Files:** Original extracted JavaScript files remain unchanged during formatting. Prettier operates on separate copies.
 - **Excluding node_modules:** The full filesystem comparison includes `node_modules`, but JavaScript formatting and code comparison exclude it.
-- **Error Handling:** Retry handling and cleanup procedures are included.
-- **Docker Lifecycle:** Docker Desktop is only shut down by the program if the program started it.
+- **Error Handling:** Retry handling and cleanup procedures are included to handle failures during execution.
+- **Docker Lifecycle:** Docker Desktop is only shut down by the program if the program started it. An already-running Docker Desktop session is left running.
 
 ## 10. Expected Result
 
