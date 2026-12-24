@@ -1,0 +1,4 @@
+beautifulsoup4
+packaging
+requests
+python-docx==1.2.0

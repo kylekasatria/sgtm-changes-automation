@@ -1,0 +1,152 @@
+# SGTM Changes Automation
+
+## 1. Project Overview
+
+This project automates the comparison of two Google Tag Manager Server-Side Tagging (SGTM) Docker image versions.
+
+Previously, the comparison process involved manually downloading Docker images, extracting their filesystems, comparing files using WinMerge, and documenting the changes.
+
+This automation combines these steps into a Python program and generates a Word report containing the comparison results.
+
+## 2. Program Workflow
+
+The program consists of seven phases:
+
+| Phase | Description |
+|---|---|
+| Phase 1: Retrieve Release Information | Retrieves the latest two SGTM versions and their SHA256 digests from Google's official release notes. |
+| Phase 2: Download Docker Images | Downloads both Docker images and saves them as TAR files. |
+| Phase 3: Extract Docker Filesystems | Creates temporary containers and exports their filesystems without starting the SGTM application. |
+| Phase 4: Compare Filesystems | Identifies added, deleted, modified, and unchanged files. Results are saved in JSON format. |
+| Phase 5: Format Modified JavaScript Files | Copies modified JavaScript files and formats them using Prettier. |
+| Phase 6: Compare JavaScript Code | Identifies actual code differences and generates `.diff` files. |
+| Phase 7: Generate Word Report | Generates a Word report containing filesystem and JavaScript comparison results. |
+
+## 3. Technologies Used
+
+| Technology | Purpose |
+|---|---|
+| Python | Main programming language used to coordinate the automation. |
+| Docker | Downloads images and exports their filesystems. |
+| Requests | Retrieves Google's release notes webpage. |
+| BeautifulSoup | Extracts version information and SHA256 digests from the webpage. |
+| Packaging | Compares and sorts software version numbers. |
+| Prettier | Formats JavaScript files before comparison. |
+| difflib | Identifies differences between JavaScript code. |
+| JSON | Stores filesystem comparison results. |
+| python-docx | Creates and edits the Word report. |
+
+## 4. Project Structure
+
+```text
+sgtm-changes-automation/
+├── modules/
+├── templates/
+├── tests/
+├── .gitignore
+├── config.py
+├── main.py
+├── package.json
+├── package-lock.json
+├── requirements.txt
+└── README.md
+```
+
+## 5. Requirements
+
+Before running the program, ensure the following are installed:
+
+- Python
+- Docker Desktop
+- Node.js and npm
+
+## 6. Installation
+
+**Step 1: Clone the repository**
+
+```bash
+git clone https://github.com/YOUR_USERNAME/sgtm-changes-automation.git
+```
+
+**Step 2: Navigate to the project directory**
+
+```bash
+cd sgtm-changes-automation
+```
+
+**Step 3: Create a Python virtual environment**
+
+```bash
+python -m venv .venv
+```
+
+**Step 4: Activate the virtual environment**
+
+Windows:
+
+```bash
+.venv\Scripts\activate
+```
+
+**Step 5: Install Python dependencies**
+
+```bash
+pip install -r requirements.txt
+```
+
+**Step 6: Install Node.js dependencies**
+
+```bash
+npm install
+```
+
+## 7. Running the Program
+
+**Run the complete automation:**
+
+```bash
+python main.py
+```
+
+The program executes all seven phases in sequence.
+
+Individual phases can also be executed using the available command-line options:
+
+| Command | Description |
+|---|---|
+| `python main.py --download-images` | Runs Phase 2. |
+| `python main.py --extract-filesystems` | Runs Phase 3. |
+| `python main.py --compare-filesystems` | Runs Phase 4. |
+| `python main.py --format-changed-js` | Runs Phase 5. |
+| `python main.py --compare-code` | Runs Phase 6. |
+| `python main.py --generate-document` | Runs Phase 7. |
+
+Note: Individual phases require their necessary input files from earlier phases.
+
+## 8. Generated Outputs
+
+The program generates the following outputs during execution:
+
+| Output | Description |
+|---|---|
+| `docker_images/` | Downloaded Docker image TAR files. |
+| `extracted/` | Extracted filesystems from both Docker images. |
+| `formatted/` | Formatted copies of modified JavaScript files. |
+| `output/directory_comparisons/` | JSON filesystem comparison results. |
+| `output/code_diffs/` | JavaScript code difference files. |
+| `output/` | Generated Word comparison report. |
+
+Generated folders are excluded from Git because they can be recreated by running the automation.
+
+## 9. Important Considerations
+
+- **Exact Version Identification:** SHA256 digests identify the exact Docker images.
+- **No Application Startup:** Temporary containers are created only to export their filesystems.
+- **Preserving Original Files:** Original extracted JavaScript files remain unchanged during formatting.
+- **Excluding node_modules:** The full filesystem comparison includes `node_modules`, but JavaScript formatting and code comparison exclude it.
+- **Error Handling:** Retry handling and cleanup procedures are included.
+- **Docker Lifecycle:** Docker Desktop is only shut down by the program if the program started it.
+
+## 10. Expected Result
+
+The final output is a Word report providing an overview of filesystem changes between two SGTM versions and detailed comparisons of modified JavaScript files.
