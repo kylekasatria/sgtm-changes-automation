@@ -8,14 +8,16 @@ from pathlib import Path
 from typing import Any
 
 from docx import Document
+from docx.enum.table import WD_ROW_HEIGHT_RULE
 from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
-from docx.shared import Emu, Pt
+from docx.shared import Emu, Inches, Pt
 
 from config import (
     CODE_COMPARISON_EXTENSIONS,
     DOCUMENT_REVISION,
     DOCUMENT_TEMPLATE_PATH,
+    JAVASCRIPT_EXTENSIONS,
     is_excluded_directory_path,
 )
 from modules.code_comparator import (
@@ -400,7 +402,7 @@ def _update_revision_table(document, revision: str) -> None:
         for row in table.rows[1:]:
             if not any(cell.text.strip() for cell in row.cells[:3]):
                 row.cells[0].text = revision
-                row.cells[1].text = "N/A"
+                row.cells[1].text = "Automated"
                 row.cells[2].text = date.today().strftime("%d %B %Y")
                 return
 
@@ -501,6 +503,24 @@ def _add_code_file_changes(
             previous_version,
             latest_version,
         )
+        _add_analysis_section(document, reference_paragraph)
+
+
+def _add_analysis_section(document, reference_paragraph) -> None:
+    _add_before(
+        document,
+        reference_paragraph,
+        "Analysis",
+        "Heading 3",
+    )
+    table = document.add_table(rows=1, cols=1)
+    table.style = "Table Grid"
+    row = table.rows[0]
+    row.height = Inches(1)
+    row.height_rule = WD_ROW_HEIGHT_RULE.AT_LEAST
+    for _ in range(2):
+        table.cell(0, 0).add_paragraph()
+    reference_paragraph._p.addprevious(table._tbl)
 
 
 def _add_side_by_side_code_table(
