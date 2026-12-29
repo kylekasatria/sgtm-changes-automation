@@ -8,9 +8,9 @@ from enum import Enum
 from pathlib import Path, PurePosixPath
 
 from config import (
-    CODE_DIFF_EXCLUDED_DIRECTORIES,
+    CODE_COMPARISON_EXTENSIONS,
     CODE_DIFFS_DIR,
-    JAVASCRIPT_EXTENSIONS,
+    is_excluded_directory_path,
 )
 
 logger = logging.getLogger(__name__)
@@ -21,7 +21,7 @@ _HUNK_HEADER = re.compile(
 
 
 class CodeComparisonError(Exception):
-    """Raised when formatted JavaScript files cannot be compared safely."""
+    """Raised when formatted code files cannot be compared safely."""
 
 
 class CodeChangeKind(str, Enum):
@@ -153,7 +153,7 @@ def compare_formatted_javascript(
     latest_version: str,
     output_directory: Path = CODE_DIFFS_DIR,
 ) -> CodeComparisonResult:
-    """Compare matching formatted files and save diffs for content changes only."""
+    """Compare matching formatted code files and save content-change diffs."""
     for label, directory in (
         ("previous", previous_directory),
         ("latest", latest_directory),
@@ -214,7 +214,7 @@ def compare_formatted_javascript(
                 (relative_path, "".join(diff_lines), added_lines, removed_lines)
             )
     except OSError as error:
-        raise CodeComparisonError(f"Could not read formatted JavaScript: {error}") from error
+        raise CodeComparisonError(f"Could not read formatted code files: {error}") from error
 
     diff_root = output_directory / f"{previous_version}_to_{latest_version}"
     try:
@@ -257,7 +257,7 @@ def compare_formatted_javascript(
     results.sort(key=lambda result: result.relative_path)
     final_result = CodeComparisonResult(tuple(results))
     logger.debug(
-        "Compared %d formatted JavaScript files: %d code changes, %d formatting-only",
+        "Compared %d formatted code files: %d code changes, %d formatting-only",
         len(final_result.files),
         sum(item.kind is CodeChangeKind.CODE_CHANGED for item in final_result.files),
         sum(item.kind is CodeChangeKind.FORMATTING_ONLY for item in final_result.files),
@@ -271,19 +271,6 @@ def _list_javascript_files(root: Path) -> dict[str, Path]:
         for path in root.rglob("*")
         if path.is_file()
         and not path.is_symlink()
-        and PurePosixPath(path.name).suffix.lower() in JAVASCRIPT_EXTENSIONS
-        and not _is_excluded_from_code_diff(path.relative_to(root).as_posix())
+        and PurePosixPath(path.name).suffix.lower() in CODE_COMPARISON_EXTENSIONS
+        and not is_excluded_directory_path(path.relative_to(root).as_posix())
     }
-
-
-def _is_excluded_from_code_diff(relative_path: str) -> bool:
-    path_parts = PurePosixPath(relative_path).parts
-    for excluded_directory in CODE_DIFF_EXCLUDED_DIRECTORIES:
-        excluded_parts = PurePosixPath(
-            excluded_directory.replace("\\", "/")
-        ).parts
-        if len(excluded_parts) == 1 and excluded_parts[0] in path_parts:
-            return True
-        if len(excluded_parts) > 1 and path_parts[: len(excluded_parts)] == excluded_parts:
-            return True
-    return False
