@@ -95,7 +95,13 @@ def format_modified_javascript(
                 latest_copies.append(latest_copy)
 
             if previous_copies:
-                prettier_command = _prettier_command()
+                ignore_file = staging_directory / ".prettierignore"
+                ignore_file.touch()
+                prettier_command = [
+                    *_prettier_command(),
+                    "--ignore-path",
+                    str(ignore_file),
+                ]
                 _format_copies(prettier_command, previous_copies)
                 _format_copies(prettier_command, latest_copies)
 

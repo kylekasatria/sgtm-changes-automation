@@ -53,7 +53,12 @@ from modules.document_generator import (
     DocumentGenerationError,
     generate_comparison_document,
 )
-from modules.release_notes import Release, ReleaseNotesError, get_latest_releases
+from modules.release_notes import (
+    Release,
+    ReleaseNotesError,
+    get_available_releases,
+    get_latest_releases,
+)
 
 
 MAX_PHASE_ATTEMPTS = 3
@@ -242,6 +247,47 @@ def _load_release_context() -> tuple[Release, Release] | None:
     return releases[0], releases[1]
 
 
+def _select_release_pair(available_releases: list[Release]) -> tuple[Release, Release]:
+    """Prompt for an older and newer release, returning them in that order."""
+    while True:
+        print("\nAvailable SGTM versions:")
+        for index, release in enumerate(available_releases, start=1):
+            print(f"{index}. {release.version}")
+
+        def select_release(prompt: str) -> int:
+            while True:
+                selection = input(prompt).strip()
+                try:
+                    index = int(selection)
+                except ValueError:
+                    print("Enter a valid number from the list.")
+                    continue
+                if index < 1 or index > len(available_releases):
+                    print(f"Enter a number between 1 and {len(available_releases)}.")
+                    continue
+                return index - 1
+
+        older_index = select_release("Select the older version by number: ")
+        newer_index = select_release("Select the newer version by number: ")
+        if newer_index == older_index:
+            print("Select two different versions.")
+            continue
+
+        older, newer = available_releases[older_index], available_releases[newer_index]
+        if older.version >= newer.version:
+            print("The older version must be lower than the newer version.")
+            continue
+        print(f"\nOlder version: {older.version}")
+        print(f"Newer version: {newer.version}")
+        while True:
+            confirmation = input("Compare these versions? [y/n]: ").strip().lower()
+            if confirmation in {"y", "yes"}:
+                return older, newer
+            if confirmation in {"n", "no"}:
+                break
+            print("Enter 'y' to confirm or 'n' to choose again.")
+
+
 def _versions_from_comparison_report() -> tuple[str, str] | None:
     if not COMPARISON_REPORTS_DIR.is_dir():
         return None
@@ -261,6 +307,14 @@ def _versions_from_comparison_report() -> tuple[str, str] | None:
             f"Could not read version information from comparison report "
             f"{report_path}: {error}"
         ) from error
+
+
+def _versions_from_release_context() -> tuple[str, str] | None:
+    releases = _load_release_context()
+    if releases is None:
+        return None
+    latest, previous = releases
+    return str(previous.version), str(latest.version)
 
 
 def _versions_from_directories(
@@ -352,7 +406,19 @@ def _load_comparison_report(
 
 def _run_workflow() -> int:
     parser = argparse.ArgumentParser(
-        description="Compare SGTM container versions.")
+        description=(
+            "Compare SGTM container versions. By default, the latest two "
+            "releases are selected automatically."
+        )
+    )
+    parser.add_argument(
+        "--select-versions",
+        action="store_true",
+        help=(
+            "Interactively select two releases before running all seven phases. "
+            "Without this option, the latest two releases are selected."
+        ),
+    )
     phase_arguments = (
         (
             "get_release_info",
@@ -402,6 +468,8 @@ def _run_workflow() -> int:
     ]
     if len(selected_phases) > 1:
         parser.error("Select only one individual phase argument.")
+    if arguments.select_versions and selected_phases:
+        parser.error("--select-versions cannot be combined with an individual phase argument.")
     run_all = not selected_phases
     selected_phase = selected_phases[0] if selected_phases else None
 
@@ -412,10 +480,21 @@ def _run_workflow() -> int:
 
     releases: tuple[Release, Release] | None = None
     if run_all or selected_phase == 1:
-        logging.info("========== Phase 1: Retrieve latest releases ==========")
+        logging.info("========== Phase 1: Retrieve release information ==========")
 
         def retrieve_release_context() -> tuple[Release, Release]:
-            latest_release, previous_release = get_latest_releases()
+            if run_all and arguments.select_versions:
+                available_releases = get_available_releases()
+                if len(available_releases) < 2:
+                    raise ReleaseNotesError(
+                        "Expected at least 2 valid releases, "
+                        f"found {len(available_releases)}."
+                    )
+                previous_release, latest_release = _select_release_pair(
+                    available_releases
+                )
+            else:
+                latest_release, previous_release = get_latest_releases()
             _save_release_context(latest_release, previous_release)
             return latest_release, previous_release
 
@@ -453,12 +532,14 @@ def _run_workflow() -> int:
 
     if selected_phase == 3 and releases is None:
         try:
-            previous_version, latest_version = _resolve_versions(
-                DOCKER_IMAGES_DIR)
-            releases = (
-                Release(Version(latest_version), "", ""),
-                Release(Version(previous_version), "", ""),
-            )
+            releases = _load_release_context()
+            if releases is None:
+                previous_version, latest_version = _resolve_versions(
+                    DOCKER_IMAGES_DIR)
+                releases = (
+                    Release(Version(latest_version), "", ""),
+                    Release(Version(previous_version), "", ""),
+                )
         except ValueError as error:
             logging.error("Phase 3 failed: %s", error)
             return 1
@@ -466,13 +547,17 @@ def _run_workflow() -> int:
     versions: tuple[str, str] | None = None
     if selected_phase == 4:
         try:
-            versions = _resolve_versions(EXTRACTED_DIR)
+            versions = _versions_from_release_context()
+            if versions is None:
+                versions = _resolve_versions(EXTRACTED_DIR)
         except ValueError as error:
             logging.error("Phase %d failed: %s", selected_phase, error)
             return 1
     elif selected_phase in (5, 6, 7):
         try:
-            versions = _versions_from_comparison_report()
+            versions = _versions_from_release_context()
+            if versions is None:
+                versions = _versions_from_comparison_report()
             if versions is None:
                 raise ValueError(
                     "The Phase 4 comparison report is missing. Run "

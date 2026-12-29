@@ -15,7 +15,7 @@ The program consists of seven phases:
 
 | Phase | Description |
 |---|---|
-| Phase 1: Retrieve Release Information | Retrieves the latest two SGTM versions and their SHA256 digests from Google's official release notes. |
+| Phase 1: Retrieve Release Information | Retrieves SGTM versions and their SHA256 digests from Google's official release notes. The full workflow lets you select a pair to compare. |
 | Phase 2: Download Docker Images | Downloads both Docker images and saves them as TAR files. |
 | Phase 3: Extract Docker Filesystems | Creates temporary containers and exports their filesystems without starting the SGTM application. |
 | Phase 4: Compare Filesystems | Identifies added, deleted, modified, and unchanged files. Results are saved in JSON format. |
@@ -109,7 +109,13 @@ npm install
 python main.py
 ```
 
-The program executes all seven phases in sequence.
+The program displays all available SGTM versions and prompts you to select the older and newer versions to compare. Confirm the pair to run all seven phases.
+
+To run the full workflow automatically with the latest two releases instead, use:
+
+```bash
+python main.py --auto
+```
 
 Individual phases can also be executed using the available command-line options:
 
@@ -124,6 +130,7 @@ Individual phases can also be executed using the available command-line options:
 | `python main.py --generate-document` | Runs Phase 7. |
 
 **Note:** Individual phases require their necessary input files from earlier phases. Running an individual phase does not automatically execute its prerequisite phases.
+The Phase 1 option continues to retrieve and save the latest two releases without prompting.
 
 ## 8. Generated Outputs
 
