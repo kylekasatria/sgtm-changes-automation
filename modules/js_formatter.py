@@ -8,9 +8,9 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
 from config import (
-    CODE_DIFF_EXCLUDED_DIRECTORIES,
+    CODE_COMPARISON_EXTENSIONS,
     FORMATTED_DIR,
-    JAVASCRIPT_EXTENSIONS,
+    is_excluded_directory_path,
 )
 from modules.directory_comparator import ComparisonResult
 
@@ -20,7 +20,7 @@ _PRETTIER_BATCH_SIZE = 40
 
 
 class JavaScriptFormattingError(Exception):
-    """Raised when modified JavaScript files cannot be formatted safely."""
+    """Raised when modified JavaScript or JSON files cannot be formatted safely."""
 
     def __init__(self, message: str, *, retry_safe: bool = False) -> None:
         super().__init__(message)
@@ -42,7 +42,7 @@ def format_modified_javascript(
     latest_version: str,
     output_directory: Path = FORMATTED_DIR,
 ) -> list[FormattedFilePair]:
-    """Regenerate formatted JavaScript copies in separate versioned trees."""
+    """Regenerate formatted JavaScript and JSON copies in versioned trees."""
     relative_paths = get_modified_javascript_paths(comparison)
     previous_output = output_directory / f"version_{previous_version}"
     latest_output = output_directory / f"version_{latest_version}"
@@ -81,7 +81,7 @@ def format_modified_javascript(
                     )
                 if previous_source.is_symlink() or latest_source.is_symlink():
                     logger.warning(
-                        "Skipping modified JavaScript symlink: %s", relative_path
+                        "Skipping modified code-file symlink: %s", relative_path
                     )
                     continue
 
@@ -117,7 +117,7 @@ def format_modified_javascript(
         if isinstance(error, JavaScriptFormattingError):
             raise
         raise JavaScriptFormattingError(
-            f"Could not format modified JavaScript files: {error}",
+            f"Could not format modified code files: {error}",
             retry_safe=isinstance(error, OSError) and not replacement_started,
         ) from error
 
@@ -132,8 +132,8 @@ def format_modified_javascript(
         and (latest_output / PurePosixPath(relative_path)).is_file()
     ]
     if not relative_paths:
-        logger.debug("No modified JavaScript files found to format")
-    logger.debug("Formatted %d modified JavaScript file pairs", len(formatted_pairs))
+        logger.debug("No modified code files found to format")
+    logger.debug("Formatted %d modified code-file pairs", len(formatted_pairs))
     return formatted_pairs
 
 
@@ -167,21 +167,13 @@ def _replace_formatted_directories(
 
 
 def get_modified_javascript_paths(comparison: ComparisonResult) -> list[str]:
-    excluded_directories = {
-        directory.lower()
-        for directory in CODE_DIFF_EXCLUDED_DIRECTORIES
-    }
-
     paths = {
         path
         for changes in comparison.by_directory.values()
         for path in changes.modified
         if (
-            PurePosixPath(path).suffix.lower() in JAVASCRIPT_EXTENSIONS
-            and not any(
-                part.lower() in excluded_directories
-                for part in PurePosixPath(path).parts
-            )
+            PurePosixPath(path).suffix.lower() in CODE_COMPARISON_EXTENSIONS
+            and not is_excluded_directory_path(path)
         )
     }
 

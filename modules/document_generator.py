@@ -4,7 +4,7 @@ import os
 import tempfile
 from collections import defaultdict
 from datetime import date
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 from typing import Any
 
 from docx import Document
@@ -13,10 +13,10 @@ from docx.oxml.ns import qn
 from docx.shared import Emu, Pt
 
 from config import (
-    CODE_DIFF_EXCLUDED_DIRECTORIES,
+    CODE_COMPARISON_EXTENSIONS,
     DOCUMENT_REVISION,
     DOCUMENT_TEMPLATE_PATH,
-    JAVASCRIPT_EXTENSIONS,
+    is_excluded_directory_path,
 )
 from modules.code_comparator import (
     DiffRowChangeType,
@@ -122,11 +122,11 @@ def generate_comparison_document(
         overview_rows,
     )
 
-    javascript_comparisons = [
+    code_comparisons = [
         (relative_path, diff_files[relative_path])
         for entry in sorted(changed_groups.items(), key=_directory_order)
         for relative_path in sorted(entry[1]["modified"])
-        if Path(relative_path).suffix.lower() in JAVASCRIPT_EXTENSIONS
+        if Path(relative_path).suffix.lower() in CODE_COMPARISON_EXTENSIONS
         and relative_path in diff_files
     ]
 
@@ -158,11 +158,11 @@ def generate_comparison_document(
 
         if top_level == "app":
             file_changes_section_number = section_number
-            _add_javascript_file_changes(
+            _add_code_file_changes(
                 document,
                 appendix_heading,
                 file_changes_section_number,
-                javascript_comparisons,
+                code_comparisons,
                 previous_version,
                 latest_version,
             )
@@ -170,11 +170,11 @@ def generate_comparison_document(
 
     if file_changes_section_number is None:
         file_changes_section_number = section_number
-        _add_javascript_file_changes(
+        _add_code_file_changes(
             document,
             appendix_heading,
             file_changes_section_number,
-            javascript_comparisons,
+            code_comparisons,
             previous_version,
             latest_version,
         )
@@ -412,7 +412,11 @@ def _group_directories(directories: dict[str, dict[str, list[str]]]):
         top_level = directory.split(
             "/", maxsplit=1)[0] if directory != "." else "."
         for status in groups[top_level]:
-            groups[top_level][status].extend(changes[status])
+            groups[top_level][status].extend(
+                path
+                for path in changes[status]
+                if not is_excluded_directory_path(path)
+            )
     return groups
 
 
@@ -430,7 +434,7 @@ def _read_diff_files(code_diff_directory: Path):
     for diff_path in sorted(code_diff_directory.rglob("*.diff")):
         relative_path = diff_path.relative_to(
             code_diff_directory).as_posix()[:-5]
-        if _is_excluded_code_path(relative_path):
+        if is_excluded_directory_path(relative_path):
             continue
         try:
             rows = parse_unified_diff(diff_path)
@@ -453,11 +457,11 @@ def _read_diff_files(code_diff_directory: Path):
     return diff_files
 
 
-def _add_javascript_file_changes(
+def _add_code_file_changes(
     document,
     reference_paragraph,
     section_number: int,
-    javascript_comparisons,
+    code_comparisons,
     previous_version: str,
     latest_version: str,
 ) -> None:
@@ -467,10 +471,10 @@ def _add_javascript_file_changes(
         f"1.{section_number} File Changes",
         "Heading 2",
     )
-    for javascript_index, (relative_path, diff_info) in enumerate(
-        javascript_comparisons, start=1
+    for file_index, (relative_path, diff_info) in enumerate(
+        code_comparisons, start=1
     ):
-        file_heading = f"1.{section_number}.{javascript_index} {relative_path}"
+        file_heading = f"1.{section_number}.{file_index} {relative_path}"
         code_heading = _add_before(
             document,
             reference_paragraph,
@@ -497,22 +501,6 @@ def _add_javascript_file_changes(
             previous_version,
             latest_version,
         )
-
-
-def _is_excluded_code_path(relative_path: str) -> bool:
-    path_parts = PurePosixPath(relative_path).parts
-    for excluded_directory in CODE_DIFF_EXCLUDED_DIRECTORIES:
-        excluded_parts = PurePosixPath(
-            excluded_directory.replace("\\", "/")).parts
-        if len(excluded_parts) == 1 and any(
-            excluded_parts[0].casefold() == part.casefold() for part in path_parts
-        ):
-            return True
-        if len(excluded_parts) > 1 and tuple(
-            part.casefold() for part in path_parts[: len(excluded_parts)]
-        ) == tuple(part.casefold() for part in excluded_parts):
-            return True
-    return False
 
 
 def _add_side_by_side_code_table(

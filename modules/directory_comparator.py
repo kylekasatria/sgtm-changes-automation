@@ -6,7 +6,11 @@ import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
-from config import COMPARISON_REPORTS_DIR, EXTRACTED_DIR
+from config import (
+    COMPARISON_REPORTS_DIR,
+    EXTRACTED_DIR,
+    is_excluded_directory_path,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -133,11 +137,16 @@ def write_comparison_report(
 
 
 def _list_files(root: Path) -> dict[str, Path]:
-    return {
-        path.relative_to(root).as_posix(): path
-        for path in root.rglob("*")
-        if path.is_symlink() or path.is_file()
-    }
+    files: dict[str, Path] = {}
+    for path in root.rglob("*"):
+        if not (path.is_symlink() or path.is_file()):
+            continue
+
+        relative_path = path.relative_to(root).as_posix()
+        if is_excluded_directory_path(relative_path):
+            continue
+        files[relative_path] = path
+    return files
 
 
 def _files_match(previous_path: Path, latest_path: Path) -> bool:

@@ -443,12 +443,12 @@ def _run_workflow() -> int:
         (
             "format_changed_js",
             "--format-changed-js",
-            "Format modified JavaScript files into separate versioned copies.",
+            "Format modified JavaScript and JSON files into separate versioned copies.",
         ),
         (
             "compare_code",
             "--compare-code",
-            "Compare the formatted JavaScript copies and save unified diffs.",
+            "Compare formatted JavaScript and JSON copies and save unified diffs.",
         ),
         (
             "generate_document",
@@ -676,7 +676,7 @@ def _run_workflow() -> int:
                 )
                 return 1
         logging.info(
-            "========== Phase 5: Format changed JavaScript ==========")
+            "========== Phase 5: Format changed code files ==========")
 
         def format_javascript():
             return format_modified_javascript(
@@ -693,7 +693,7 @@ def _run_workflow() -> int:
             logging.error("Phase 5 failed: %s", error)
             return 1
         logging.info(
-            "Formatted %d modified JavaScript file pairs", len(formatted_pairs)
+            "Formatted %d modified code-file pairs", len(formatted_pairs)
         )
         logging.info("Phase 5 completed successfully.")
 
@@ -740,7 +740,7 @@ def _run_workflow() -> int:
             for file_result in code_result.files
         )
         logging.info(
-            "Compared %d JavaScript files: %d code changes, %d formatting only",
+            "Compared %d code files: %d code changes, %d formatting only",
             len(code_result.files),
             code_change_count,
             formatting_only_count,
