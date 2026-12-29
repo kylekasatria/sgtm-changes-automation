@@ -30,6 +30,16 @@ def get_latest_releases(count: int = 2) -> list[Release]:
     if count < 1:
         raise ValueError("count must be at least 1")
 
+    releases = get_available_releases()
+    if len(releases) < count:
+        raise ReleaseNotesError(
+            f"Expected at least {count} valid releases, found {len(releases)}."
+        )
+    return releases[:count]
+
+
+def get_available_releases() -> list[Release]:
+    """Return all valid releases listed on Google's official release page."""
     try:
         response = requests.get(
             RELEASE_NOTES_URL,
@@ -41,13 +51,8 @@ def get_latest_releases(count: int = 2) -> list[Release]:
         raise ReleaseNotesError(f"Could not retrieve release notes: {error}") from error
 
     releases = _parse_releases(response.text)
-    if len(releases) < count:
-        raise ReleaseNotesError(
-            f"Expected at least {count} valid releases, found {len(releases)}."
-        )
-
     releases.sort(key=lambda release: release.version, reverse=True)
-    return releases[:count]
+    return releases
 
 
 def _parse_releases(html: str) -> list[Release]:
