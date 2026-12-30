@@ -1,8 +1,13 @@
+from bisect import bisect_right
 import difflib
+import json
 import logging
 import os
 import re
+import shutil
+import subprocess
 import tempfile
+from collections import defaultdict
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path, PurePosixPath
@@ -10,6 +15,7 @@ from pathlib import Path, PurePosixPath
 from config import (
     CODE_COMPARISON_EXTENSIONS,
     CODE_DIFFS_DIR,
+    JAVASCRIPT_EXTENSIONS,
     is_excluded_directory_path,
 )
 
@@ -18,6 +24,7 @@ logger = logging.getLogger(__name__)
 _HUNK_HEADER = re.compile(
     r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@(?:.*)$"
 )
+_ANSI_ESCAPE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 
 
 class CodeComparisonError(Exception):
@@ -174,7 +181,9 @@ def compare_formatted_javascript(
             f"missing from previous: {latest_only[:5]}"
         )
 
-    pending_diffs: list[tuple[str, str, int, int]] = []
+    pending_diffs: list[
+        tuple[str, str, int, int, tuple[int, ...], tuple[int, ...]]
+    ] = []
     results: list[CodeFileComparison] = []
 
     try:
@@ -194,14 +203,50 @@ def compare_formatted_javascript(
                 )
                 continue
 
-            diff_lines = list(
-                difflib.unified_diff(
-                    previous_text.splitlines(keepends=True),
-                    latest_text.splitlines(keepends=True),
-                    fromfile=f"{previous_version}/{relative_path}",
-                    tofile=f"{latest_version}/{relative_path}",
+            if PurePosixPath(relative_path).suffix.casefold() in JAVASCRIPT_EXTENSIONS:
+                diff_text = "".join(
+                    difflib.unified_diff(
+                        previous_text.splitlines(keepends=True),
+                        latest_text.splitlines(keepends=True),
+                        fromfile=f"{previous_version}/{relative_path}",
+                        tofile=f"{latest_version}/{relative_path}",
+                    )
                 )
-            )
+                previous_moved: set[int] = set()
+                latest_moved: set[int] = set()
+            else:
+                with tempfile.TemporaryDirectory(
+                    prefix=".sgtm-git-diff-"
+                ) as temp_name:
+                    temp_directory = Path(temp_name)
+                    previous_input = temp_directory / "previous"
+                    latest_input = temp_directory / "latest"
+                    previous_input.write_text(
+                        previous_text, encoding="utf-8", newline=""
+                    )
+                    latest_input.write_text(latest_text, encoding="utf-8", newline="")
+
+                    colored_diff = _run_git_diff(
+                        previous_input,
+                        latest_input,
+                        detect_moved_lines=True,
+                    )
+                    previous_moved, latest_moved = _matching_moved_line_numbers(
+                        colored_diff, previous_text, latest_text
+                    )
+                    git_diff = _run_git_diff(
+                        previous_input,
+                        latest_input,
+                        detect_moved_lines=False,
+                    )
+                diff_text = _clean_unified_diff(
+                    git_diff,
+                    f"{previous_version}/{relative_path}",
+                    f"{latest_version}/{relative_path}",
+                )
+            if not diff_text:
+                continue
+            diff_lines = diff_text.splitlines(keepends=True)
             added_lines = sum(
                 line.startswith("+") and not line.startswith("+++")
                 for line in diff_lines
@@ -211,7 +256,14 @@ def compare_formatted_javascript(
                 for line in diff_lines
             )
             pending_diffs.append(
-                (relative_path, "".join(diff_lines), added_lines, removed_lines)
+                (
+                    relative_path,
+                    diff_text,
+                    added_lines,
+                    removed_lines,
+                    tuple(sorted(previous_moved)),
+                    tuple(sorted(latest_moved)),
+                )
             )
     except OSError as error:
         raise CodeComparisonError(f"Could not read formatted code files: {error}") from error
@@ -225,10 +277,28 @@ def compare_formatted_javascript(
             staging_directory = Path(staging_name)
             staged_diff_root = staging_directory / "new"
             staged_diff_root.mkdir()
-            for relative_path, diff_text, added_lines, removed_lines in pending_diffs:
+            moved_line_metadata = {}
+            for (
+                relative_path,
+                diff_text,
+                added_lines,
+                removed_lines,
+                previous_moved,
+                latest_moved,
+            ) in pending_diffs:
                 diff_file = staged_diff_root / PurePosixPath(f"{relative_path}.diff")
                 diff_file.parent.mkdir(parents=True, exist_ok=True)
                 diff_file.write_text(diff_text, encoding="utf-8", newline="")
+                if previous_moved or latest_moved:
+                    moved_line_metadata[relative_path] = {
+                        "previous": previous_moved,
+                        "latest": latest_moved,
+                    }
+            if moved_line_metadata:
+                (staged_diff_root / ".moved_lines.json").write_text(
+                    json.dumps(moved_line_metadata, indent=2) + "\n",
+                    encoding="utf-8",
+                )
 
             backup = None
             if diff_root.exists() or diff_root.is_symlink():
@@ -243,7 +313,14 @@ def compare_formatted_javascript(
     except OSError as error:
         raise CodeComparisonError(f"Could not replace code diffs: {error}") from error
 
-    for relative_path, _, added_lines, removed_lines in pending_diffs:
+    for (
+        relative_path,
+        _,
+        added_lines,
+        removed_lines,
+        _previous_moved,
+        _latest_moved,
+    ) in pending_diffs:
         results.append(
             CodeFileComparison(
                 relative_path,
@@ -263,6 +340,282 @@ def compare_formatted_javascript(
         sum(item.kind is CodeChangeKind.FORMATTING_ONLY for item in final_result.files),
     )
     return final_result
+
+
+def _run_git_diff(
+    previous_path: Path,
+    latest_path: Path,
+    *,
+    detect_moved_lines: bool,
+) -> str:
+    git_executable = shutil.which("git")
+    if git_executable is None:
+        raise CodeComparisonError(
+            "Git was not found on PATH. Install Git before comparing formatted code."
+        )
+
+    command = [git_executable]
+    if detect_moved_lines:
+        command.extend(
+            [
+                "-c",
+                "color.diff.oldMoved=bold magenta",
+                "-c",
+                "color.diff.newMoved=bold cyan",
+            ]
+        )
+    command.extend(
+        [
+            "diff",
+            "--no-index",
+            "--color=always" if detect_moved_lines else "--no-color",
+            "--diff-algorithm=histogram",
+            "--unified=0" if detect_moved_lines else "--unified=3",
+        ]
+    )
+    if detect_moved_lines:
+        command.extend(
+            [
+                "--color-moved=plain",
+                "--color-moved-ws=allow-indentation-change",
+            ]
+        )
+    command.extend(["--", str(previous_path), str(latest_path)])
+
+    try:
+        result = subprocess.run(
+            command,
+            capture_output=True,
+            check=False,
+            encoding="utf-8",
+            errors="replace",
+            text=True,
+        )
+    except OSError as error:
+        raise CodeComparisonError(f"Could not run Git diff: {error}") from error
+
+    if result.returncode not in (0, 1):
+        details = result.stderr.strip()
+        message = f"Git diff failed with exit code {result.returncode}"
+        if details:
+            message = f"{message}: {details}"
+        raise CodeComparisonError(message)
+    return result.stdout
+
+
+def _matching_moved_line_numbers(
+    diff_text: str, previous_text: str, latest_text: str
+) -> tuple[set[int], set[int]]:
+    previous_contexts = _json_property_line_contexts(previous_text)
+    latest_contexts = _json_property_line_contexts(latest_text)
+    previous_moved: list[tuple[int, str, tuple[tuple[str, ...], str, str]]] = []
+    latest_moved: list[tuple[int, str, tuple[tuple[str, ...], str, str]]] = []
+    previous_line: int | None = None
+    latest_line: int | None = None
+
+    for raw_line in diff_text.splitlines():
+        line = _ANSI_ESCAPE.sub("", raw_line)
+        if line.startswith("@@"):
+            match = _HUNK_HEADER.match(line)
+            if match is None:
+                raise CodeComparisonError(
+                    f"Git produced an invalid unified diff hunk: {line}"
+                )
+            previous_line = int(match.group(1))
+            latest_line = int(match.group(3))
+        elif previous_line is None or latest_line is None:
+            continue
+        elif line.startswith(" "):
+            previous_line += 1
+            latest_line += 1
+        elif line.startswith("-"):
+            context = previous_contexts.get(previous_line)
+            if _has_ansi_color(raw_line, 35) and context is not None:
+                previous_moved.append(
+                    (previous_line, line[1:].lstrip(" \t"), context)
+                )
+            previous_line += 1
+        elif line.startswith("+"):
+            context = latest_contexts.get(latest_line)
+            if _has_ansi_color(raw_line, 36) and context is not None:
+                latest_moved.append((latest_line, line[1:].lstrip(" \t"), context))
+            latest_line += 1
+
+    new_by_content: dict[
+        tuple[str, tuple[tuple[str, ...], str, str]], list[int]
+    ] = defaultdict(list)
+    for line_number, content, context in latest_moved:
+        new_by_content[(content, context)].append(line_number)
+    previous_numbers: set[int] = set()
+    latest_numbers: set[int] = set()
+    for line_number, content, context in previous_moved:
+        matching_lines = new_by_content.get((content, context))
+        if matching_lines:
+            previous_numbers.add(line_number)
+            latest_numbers.add(matching_lines.pop(0))
+    return previous_numbers, latest_numbers
+
+
+def _json_property_line_contexts(
+    text: str,
+) -> dict[int, tuple[tuple[str, ...], str, str]]:
+    decoder = json.JSONDecoder()
+    line_starts = [0]
+    line_starts.extend(
+        index + 1
+        for index, character in enumerate(text)
+        if character == "\n"
+    )
+    properties: list[
+        tuple[int, int, int, tuple[tuple[str, ...], str, str]]
+    ] = []
+    position = 0
+
+    def skip_whitespace() -> None:
+        nonlocal position
+        while position < len(text) and text[position].isspace():
+            position += 1
+
+    def parse_value(path: tuple[str, ...]):
+        nonlocal position
+        skip_whitespace()
+        if position >= len(text):
+            raise ValueError(f"Expected a JSON value at character {position}.")
+
+        if text[position] == "{":
+            position += 1
+            value = {}
+            skip_whitespace()
+            if position < len(text) and text[position] == "}":
+                position += 1
+                return value
+
+            while True:
+                skip_whitespace()
+                key_start = position
+                key, position = decoder.raw_decode(text, position)
+                if not isinstance(key, str):
+                    raise ValueError(
+                        f"Expected a JSON object key at character {key_start}."
+                    )
+                skip_whitespace()
+                if position >= len(text) or text[position] != ":":
+                    raise ValueError(
+                        f"Expected ':' after JSON key at character {position}."
+                    )
+                position += 1
+                child_path = path + (f"key:{key}",)
+                child_value = parse_value(child_path)
+                value[key] = child_value
+                properties.append(
+                    (
+                        key_start,
+                        position,
+                        len(child_path),
+                        (
+                            path,
+                            key,
+                            json.dumps(
+                                child_value,
+                                sort_keys=True,
+                                separators=(",", ":"),
+                                ensure_ascii=False,
+                            ),
+                        ),
+                    )
+                )
+                skip_whitespace()
+                if position < len(text) and text[position] == "}":
+                    position += 1
+                    return value
+                if position >= len(text) or text[position] != ",":
+                    raise ValueError(
+                        f"Expected ',' or '}}' at character {position}."
+                    )
+                position += 1
+
+        if text[position] == "[":
+            position += 1
+            value = []
+            skip_whitespace()
+            if position < len(text) and text[position] == "]":
+                position += 1
+                return value
+
+            while True:
+                child_path = path + (f"index:{len(value)}",)
+                value.append(parse_value(child_path))
+                skip_whitespace()
+                if position < len(text) and text[position] == "]":
+                    position += 1
+                    return value
+                if position >= len(text) or text[position] != ",":
+                    raise ValueError(
+                        f"Expected ',' or ']' at character {position}."
+                    )
+                position += 1
+
+        value, position = decoder.raw_decode(text, position)
+        return value
+
+    try:
+        parse_value(())
+        skip_whitespace()
+        if position != len(text):
+            raise ValueError(f"Unexpected JSON content at character {position}.")
+    except (json.JSONDecodeError, ValueError) as error:
+        raise CodeComparisonError(
+            f"Could not validate JSON moved-line candidates: {error}"
+        ) from error
+
+    line_contexts: dict[
+        int, list[tuple[int, tuple[tuple[str, ...], str, str]]]
+    ] = defaultdict(list)
+    for start, end, depth, context in properties:
+        first_line = bisect_right(line_starts, start)
+        last_line = bisect_right(line_starts, max(start, end - 1))
+        for line_number in range(first_line, last_line + 1):
+            line_contexts[line_number].append((depth, context))
+
+    resolved_contexts = {}
+    for line_number, contexts in line_contexts.items():
+        deepest = max(depth for depth, _ in contexts)
+        deepest_contexts = {
+            context for depth, context in contexts if depth == deepest
+        }
+        if len(deepest_contexts) == 1:
+            resolved_contexts[line_number] = next(iter(deepest_contexts))
+    return resolved_contexts
+
+
+def _has_ansi_color(line: str, color_code: int) -> bool:
+    return any(
+        color_code in {
+            int(code)
+            for code in sequence.split(";")
+            if code.isdigit()
+        }
+        for sequence in re.findall(r"\x1b\[([0-9;]*)m", line)
+    )
+
+
+def _clean_unified_diff(
+    git_output: str, previous_label: str, latest_label: str
+) -> str:
+    lines = [
+        _ANSI_ESCAPE.sub("", line)
+        for line in git_output.splitlines(keepends=True)
+    ]
+    old_header = next(
+        (index for index, line in enumerate(lines) if line.startswith("--- ")),
+        None,
+    )
+    if old_header is None:
+        return ""
+    if old_header + 1 >= len(lines) or not lines[old_header + 1].startswith("+++ "):
+        raise CodeComparisonError("Git output is missing its unified diff headers.")
+    body = lines[old_header + 2 :]
+    return f"--- {previous_label}\n+++ {latest_label}\n" + "".join(body)
 
 
 def _list_javascript_files(root: Path) -> dict[str, Path]:
