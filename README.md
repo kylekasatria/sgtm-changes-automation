@@ -19,8 +19,16 @@ The program consists of seven phases:
 | Phase 3: Extract Docker Filesystems | Creates temporary containers and exports their filesystems without starting the SGTM application. |
 | Phase 4: Compare Filesystems | Identifies added, deleted, modified, and unchanged files. Results are saved in JSON format. |
 | Phase 5: Format Modified Code Files | Copies modified JavaScript and JSON files and formats the copies using Prettier. |
-| Phase 6: Compare Formatted Code | Compares formatted JavaScript and JSON files, identifies code differences, and generates `.diff` files. |
-| Phase 7: Generate Word Report | Generates a Word report containing filesystem and JavaScript comparison results. |
+| Phase 6: Compare Formatted Code | Compares formatted JavaScript and JSON files, detects moved JSON lines, and generates `.diff` files with movement metadata. |
+| Phase 7: Generate Word Report | Generates a Word report containing filesystem changes and detailed JavaScript and JSON comparisons. |
+
+### JSON Moved-Line Detection
+
+For JSON comparisons, Git diff is used to identify potential moved lines. Additional JSON-aware validation checks the parent path, property name, and value to ensure that a property is only considered moved when it remains under the same parent with the same value.
+
+This prevents properties moved between different parent objects or properties with modified values from being incorrectly classified as harmless movements.
+
+JavaScript comparison continues to use Python's `difflib`.
 
 ## 3. Technologies Used
 
@@ -33,7 +41,8 @@ The program consists of seven phases:
 | Packaging | Compares and sorts software version numbers. |
 | Prettier | Formats JavaScript and JSON files before comparison. |
 | difflib | Identifies differences between JavaScript code. |
-| JSON | Stores filesystem comparison results. |
+| Git diff | Compares JSON files and identifies potential moved lines. |
+| JSON | Stores filesystem comparison results and moved-line metadata. |
 | python-docx | Creates and edits the Word report. |
 
 ## 4. Project Structure
@@ -59,6 +68,7 @@ Before running the program, ensure the following are installed:
 - Python
 - Docker Desktop
 - Node.js and npm
+- Git (required for JSON moved-line comparison)
 
 ## 6. Installation
 
@@ -156,7 +166,7 @@ The program generates the following outputs during execution:
 | `extracted/` | Extracted filesystems from both Docker images. |
 | `formatted/` | Formatted copies of modified JavaScript and JSON files. |
 | `output/directory_comparisons/` | JSON filesystem comparison results. |
-| `output/code_diffs/` | JavaScript code difference files. |
+| `output/code_diffs/` | Generated code difference files and JSON moved-line metadata. |
 | `output/` | Generated Word comparison report. |
 
 Generated folders are excluded from Git because they can be recreated by running the automation.
@@ -167,7 +177,9 @@ Generated folders are excluded from Git because they can be recreated by running
 - **Exact Version Identification:** SHA256 digests identify the exact Docker images being compared.
 - **No Application Startup:** Temporary containers are created only to export their filesystems. The SGTM application itself is not started.
 - **Preserving Original Files:** Original extracted JavaScript and JSON files remain unchanged during formatting. Prettier operates on separate copies.
-- **Excluding node_modules:** The shared `EXCLUDED_DIRECTORIES` configuration excludes matching directories and their nested contents from filesystem comparisons, JavaScript formatting and code comparisons. Word reports also omit excluded paths from filesystem tables and JavaScript diff details.
+- **JSON Moved-Line Detection:** Git diff identifies potential moved lines, while JSON-aware validation checks the parent path, property name, and value before classifying them as harmless movements.
+- **JavaScript Comparison:** JavaScript files continue to use Python's `difflib` comparison implementation.
+- **Excluding node_modules:** The shared `EXCLUDED_DIRECTORIES` configuration excludes matching directories and their nested contents from filesystem comparisons, JavaScript formatting, and code comparisons. Word reports also omit excluded paths from filesystem tables and code diff details.
 - **Error Handling:** Retry handling and cleanup procedures are included to handle failures during execution.
 - **Docker Lifecycle:** Docker Desktop is only shut down by the program if the program started it. An already-running Docker Desktop session is left running.
 

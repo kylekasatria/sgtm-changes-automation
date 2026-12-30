@@ -433,6 +433,22 @@ def _read_diff_files(code_diff_directory: Path):
     if not code_diff_directory.is_dir():
         return diff_files
 
+    moved_line_metadata = {}
+    metadata_path = code_diff_directory / ".moved_lines.json"
+    if metadata_path.is_file():
+        try:
+            moved_line_metadata = json.loads(
+                metadata_path.read_text(encoding="utf-8")
+            )
+        except (OSError, json.JSONDecodeError) as error:
+            raise DocumentGenerationError(
+                f"Could not read moved-line metadata {metadata_path}: {error}"
+            ) from error
+        if not isinstance(moved_line_metadata, dict):
+            raise DocumentGenerationError(
+                f"Moved-line metadata must be an object: {metadata_path}"
+            )
+
     for diff_path in sorted(code_diff_directory.rglob("*.diff")):
         relative_path = diff_path.relative_to(
             code_diff_directory).as_posix()[:-5]
@@ -454,8 +470,34 @@ def _read_diff_files(code_diff_directory: Path):
                                 DiffRowChangeType.MODIFIED}
             for row in rows
         )
+        moved_lines = moved_line_metadata.get(relative_path, {})
+        if not isinstance(moved_lines, dict):
+            raise DocumentGenerationError(
+                f"Invalid moved-line metadata for {relative_path!r}."
+            )
+        previous_moved_lines = moved_lines.get("previous", [])
+        latest_moved_lines = moved_lines.get("latest", [])
+        if not isinstance(previous_moved_lines, list) or not isinstance(
+            latest_moved_lines, list
+        ):
+            raise DocumentGenerationError(
+                f"Invalid moved-line lists for {relative_path!r}."
+            )
+        if any(
+            not isinstance(line, int) or isinstance(line, bool) or line < 1
+            for line in (*previous_moved_lines, *latest_moved_lines)
+        ):
+            raise DocumentGenerationError(
+                f"Invalid moved-line numbers for {relative_path!r}."
+            )
         diff_files[relative_path] = (
-            diff_path, added_lines, removed_lines, rows)
+            diff_path,
+            added_lines,
+            removed_lines,
+            rows,
+            frozenset(previous_moved_lines),
+            frozenset(latest_moved_lines),
+        )
     return diff_files
 
 
@@ -483,7 +525,14 @@ def _add_code_file_changes(
             file_heading,
             "Heading 3",
         )
-        diff_path, added_lines, removed_lines, code_rows = diff_info
+        (
+            diff_path,
+            added_lines,
+            removed_lines,
+            code_rows,
+            previous_moved_lines,
+            latest_moved_lines,
+        ) = diff_info
         artifact_path = _workspace_relative_path(diff_path)
         _add_before(
             document,
@@ -502,6 +551,8 @@ def _add_code_file_changes(
             code_rows,
             previous_version,
             latest_version,
+            previous_moved_lines,
+            latest_moved_lines,
         )
         _add_analysis_section(document, reference_paragraph)
 
@@ -529,6 +580,8 @@ def _add_side_by_side_code_table(
     rows: tuple[SideBySideDiffRow, ...],
     previous_version: str,
     latest_version: str,
+    previous_moved_lines: frozenset[int],
+    latest_moved_lines: frozenset[int],
 ):
     table = document.add_table(rows=1, cols=2)
     table.style = "Table Grid"
@@ -556,24 +609,42 @@ def _add_side_by_side_code_table(
     for diff_row in rows:
         word_row = table.add_row()
         _prevent_row_split(word_row)
+        is_genuine_modification = (
+            diff_row.change_type is DiffRowChangeType.MODIFIED
+            and diff_row.previous_code.lstrip() != diff_row.latest_code.lstrip()
+        )
         for cell, line_number, code, fill in (
             (
                 word_row.cells[0],
                 diff_row.previous_line_number,
                 diff_row.previous_code,
-                "FCE4D6"
-                if diff_row.change_type
-                in {DiffRowChangeType.DELETED, DiffRowChangeType.MODIFIED}
-                else None,
+                (
+                    None
+                    if (
+                        diff_row.previous_line_number in previous_moved_lines
+                        and not is_genuine_modification
+                    )
+                    else "FCE4D6"
+                    if diff_row.change_type
+                    in {DiffRowChangeType.DELETED, DiffRowChangeType.MODIFIED}
+                    else None
+                ),
             ),
             (
                 word_row.cells[1],
                 diff_row.latest_line_number,
                 diff_row.latest_code,
-                "E2F0D9"
-                if diff_row.change_type
-                in {DiffRowChangeType.ADDED, DiffRowChangeType.MODIFIED}
-                else None,
+                (
+                    None
+                    if (
+                        diff_row.latest_line_number in latest_moved_lines
+                        and not is_genuine_modification
+                    )
+                    else "E2F0D9"
+                    if diff_row.change_type
+                    in {DiffRowChangeType.ADDED, DiffRowChangeType.MODIFIED}
+                    else None
+                ),
             ),
         ):
             cell.width = column_width
