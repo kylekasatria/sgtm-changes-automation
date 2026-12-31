@@ -1,3 +1,4 @@
+# document_generator.py
 import json
 import logging
 import os
@@ -8,10 +9,12 @@ from pathlib import Path
 from typing import Any
 
 from docx import Document
-from docx.enum.table import WD_ROW_HEIGHT_RULE
+from docx.enum.table import WD_CELL_VERTICAL_ALIGNMENT, WD_ROW_HEIGHT_RULE
+from docx.opc.constants import RELATIONSHIP_TYPE
 from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
-from docx.shared import Emu, Inches, Pt
+from docx.shared import Emu, Inches, Pt, RGBColor
+from docx.text.run import Run
 
 from config import (
     CODE_COMPARISON_EXTENSIONS,
@@ -40,6 +43,7 @@ def generate_comparison_document(
     previous_version: str,
     latest_version: str,
     output_path: Path,
+    cve_comparison_path: Path,
     template_path: Path = DOCUMENT_TEMPLATE_PATH,
 ) -> Path:
     """Populate the documentation skeleton with verified comparison results."""
@@ -50,6 +54,10 @@ def generate_comparison_document(
         raise DocumentGenerationError(
             f"Comparison JSON not found: {comparison_report_path}"
         )
+    if not cve_comparison_path.is_file():
+        raise DocumentGenerationError(
+            f"CVE comparison JSON not found: {cve_comparison_path}"
+        )
     if output_path.resolve() == template_path.resolve():
         raise DocumentGenerationError(
             "The output path must not overwrite the original Word template."
@@ -59,6 +67,8 @@ def generate_comparison_document(
         report_data = json.loads(
             comparison_report_path.read_text(encoding="utf-8"))
         _validate_report(report_data, previous_version, latest_version)
+        cve_data = json.loads(cve_comparison_path.read_text(encoding="utf-8"))
+        _validate_cve_report(cve_data, previous_version, latest_version)
         document = Document(template_path)
     except (OSError, json.JSONDecodeError, ValueError) as error:
         raise DocumentGenerationError(
@@ -195,6 +205,24 @@ def generate_comparison_document(
     else:
         _add_after(document, appendix_cursor,
                    "No unified diff files were provided.")
+
+    _add_before(document, appendix_heading, "2. CVE Changes", "Heading 2")
+    _add_cve_scan_section(
+        document,
+        appendix_heading,
+        f"2.1 Previous Version: {previous_version}",
+        previous_version,
+        cve_data.get("previous_digest"),
+        cve_data["previous_findings"],
+    )
+    _add_cve_scan_section(
+        document,
+        appendix_heading,
+        f"2.2 Latest Version: {latest_version}",
+        latest_version,
+        cve_data.get("latest_digest"),
+        cve_data["latest_findings"],
+    )
 
     _enable_toc_update(document)
     temporary_output = None
@@ -383,6 +411,47 @@ def _validate_report(
                 )
 
 
+def _validate_cve_report(
+    report_data: Any, previous_version: str, latest_version: str
+) -> None:
+    if not isinstance(report_data, dict):
+        raise ValueError("CVE comparison JSON must be an object.")
+    if report_data.get("previous_version") != previous_version:
+        raise ValueError("CVE comparison JSON has a different previous version.")
+    if report_data.get("latest_version") != latest_version:
+        raise ValueError("CVE comparison JSON has a different latest version.")
+    for key in ("previous_findings", "latest_findings"):
+        findings = report_data.get(key)
+        if not isinstance(findings, list):
+            raise ValueError(f"CVE comparison JSON must contain a {key} array.")
+        for finding in findings:
+            if not isinstance(finding, dict) or not isinstance(
+                finding.get("cve_id"), str
+            ):
+                raise ValueError(f"CVE comparison JSON contains an invalid {key} entry.")
+            for field in (
+                "package_name",
+                "installed_version",
+                "fixed_version",
+                "severity",
+                "vulnerability_title",
+                "affected_version",
+                "cvss_vector",
+                "reference_url",
+            ):
+                value = finding.get(field)
+                if value is not None and not isinstance(value, str):
+                    raise ValueError(
+                        f"CVE comparison JSON contains an invalid {field!r}."
+                    )
+            cvss_score = finding.get("cvss_score")
+            if cvss_score is not None and (
+                not isinstance(cvss_score, (int, float))
+                or isinstance(cvss_score, bool)
+            ):
+                raise ValueError("CVE comparison JSON contains an invalid 'cvss_score'.")
+
+
 def _find_heading(document, text: str):
     for paragraph in document.paragraphs:
         if paragraph.text.strip() == text and paragraph.style.name.startswith("Heading"):
@@ -554,6 +623,7 @@ def _add_code_file_changes(
             previous_moved_lines,
             latest_moved_lines,
         )
+
         _add_analysis_section(document, reference_paragraph)
 
 
@@ -562,18 +632,14 @@ def _add_analysis_section(document, reference_paragraph) -> None:
         document,
         reference_paragraph,
         "Analysis",
-        "Heading 3",
+        "Heading 4",
     )
     table = document.add_table(rows=1, cols=1)
     table.style = "Table Grid"
     row = table.rows[0]
-    row.height = Inches(1)
+    row.height = Inches(0.3)
     row.height_rule = WD_ROW_HEIGHT_RULE.AT_LEAST
-    for _ in range(2):
-        table.cell(0, 0).add_paragraph()
     reference_paragraph._p.addprevious(table._tbl)
-
-
 def _add_side_by_side_code_table(
     document,
     reference_paragraph,
@@ -603,8 +669,10 @@ def _add_side_by_side_code_table(
     ):
         cell.width = column_width
         cell.text = label
+        _set_cell_shading(cell, "DCE4F8")
         for run in cell.paragraphs[0].runs:
             run.bold = True
+            run.font.color.rgb = RGBColor(0, 0, 0)
 
     for diff_row in rows:
         word_row = table.add_row()
@@ -705,22 +773,303 @@ def _add_after(document, reference_paragraph, text: str):
 def _add_table_before(document, reference_paragraph, headers, rows, color_change_cells: bool = False):
     table = document.add_table(rows=1, cols=len(headers))
     table.style = "Table Grid"
+    for cell, header in zip(table.rows[0].cells, headers):
+        cell.text = header
+        _set_cell_shading(cell, "DCE4F8")
+        for paragraph in cell.paragraphs:
+            for run in paragraph.runs:
+                run.bold = True
+                run.font.color.rgb = RGBColor(0, 0, 0)
+
     change_colors = {
         "added": "E2F0D9",
         "deleted": "FCE4D6",
         "modified": "FFF2CC",
     }
-    for cell, header in zip(table.rows[0].cells, headers):
-        cell.text = header
     for row_values in rows:
         cells = table.add_row().cells
         for index, (cell, value) in enumerate(zip(cells, row_values)):
             cell.text = value
+            _set_cell_shading(cell, "E7E6E6" if index == 0 else "FFFFFF")
+            for paragraph in cell.paragraphs:
+                for run in paragraph.runs:
+                    run.bold = index == 0
+                    run.font.color.rgb = RGBColor(0, 0, 0)
             if color_change_cells and index == 0:
                 fill = change_colors.get(str(value).casefold())
                 if fill:
                     _set_cell_shading(cell, fill)
     reference_paragraph._p.addprevious(table._tbl)
+
+
+def _add_cve_scan_section(
+    document,
+    reference_paragraph,
+    heading: str,
+    image_version: str,
+    image_digest: str | None,
+    findings: list[dict[str, Any]],
+) -> None:
+    _add_before(document, reference_paragraph, heading, "Heading 3")
+    severity_counts = {
+        severity: sum(
+            1
+            for finding in findings
+            if (finding.get("severity") or "").casefold() == severity.casefold()
+        )
+        for severity in ("Critical", "High", "Medium", "Low")
+    }
+
+    _add_before(document, reference_paragraph, "Scan Overview", "Heading 4")
+    overview_rows = [
+        ["Image version", image_version],
+        ["Image digest", image_digest or "Not available"],
+        ["Critical vulnerabilities", str(severity_counts["Critical"])],
+        ["High vulnerabilities", str(severity_counts["High"])],
+        ["Medium vulnerabilities", str(severity_counts["Medium"])],
+        ["Low vulnerabilities", str(severity_counts["Low"])],
+    ]
+    _add_table_before(
+        document,
+        reference_paragraph,
+        ["Overview", "Value"],
+        overview_rows,
+    )
+
+    _add_before(document, reference_paragraph, "CVE Findings", "Heading 4")
+    if not findings:
+        _add_before(
+            document,
+            reference_paragraph,
+            "No CVE findings detected.",
+            "Normal",
+        )
+    else:
+        package_groups: dict[str | None, list[dict[str, Any]]] = defaultdict(list)
+        for finding in findings:
+            identity = finding.get("package_identity")
+            package_groups[identity if isinstance(identity, str) else None].append(
+                finding
+            )
+        for identity in sorted(package_groups, key=lambda value: value or ""):
+            _add_cve_package_table(
+                document,
+                reference_paragraph,
+                identity,
+                package_groups[identity],
+            )
+
+
+def _add_cve_package_table(
+    document,
+    reference_paragraph,
+    package_identity: str | None,
+    findings: list[dict[str, Any]],
+) -> None:
+    section = document.sections[0]
+    available_width = (
+        section.page_width
+        - section.left_margin
+        - section.right_margin
+    )
+
+    label_width = Emu(int(available_width * 0.25))
+    value_width = Emu(available_width - label_width)
+
+    table = document.add_table(rows=0, cols=2)
+    table.style = "Table Grid"
+    table.autofit = False
+
+    table.columns[0].width = label_width
+    table.columns[1].width = value_width
+
+    _set_cve_table_borders(table)
+
+    first_finding = findings[0]
+    package_name = first_finding.get("package_name")
+    installed_version = first_finding.get("installed_version")
+    package_header = (
+        f"Package: {_display_cve_value(package_name)}"
+        f" | Installed version: {_display_cve_value(installed_version)}"
+        f" | PURL: {_display_cve_value(package_identity)}"
+    )
+
+    package_row = table.add_row()
+    package_cell = package_row.cells[0].merge(package_row.cells[1])
+    package_cell.text = package_header
+    _format_cve_package_header(package_cell)
+
+    for finding in sorted(findings, key=lambda item: item["cve_id"]):
+        cve_row = table.add_row()
+        cve_cell = cve_row.cells[0].merge(cve_row.cells[1])
+        severity = finding.get("severity")
+        cve_cell.text = (
+            f"{finding['cve_id']}  |  Severity: "
+            f"{_display_cve_value(severity)}"
+        )
+        _format_cve_finding_header(cve_cell)
+
+        reference_url = finding.get("reference_url")
+        detail_rows = (
+            ("Vulnerability title", _bracket_title(finding.get("vulnerability_title"))),
+            ("Installed version", _display_cve_value(finding.get("installed_version"))),
+            ("Affected version range", _display_cve_value(finding.get("affected_version"))),
+            ("Fixed version", _display_cve_value(finding.get("fixed_version"))),
+            ("CVSS score", _display_optional_cve_metadata(finding.get("cvss_score"))),
+            ("CVSS vector", _display_optional_cve_metadata(finding.get("cvss_vector"))),
+            ("Docker Scout reference URL", _display_cve_value(reference_url)),
+        )
+
+        for label, value in detail_rows:
+            row = table.add_row()
+            label_cell, value_cell = row.cells
+            label_cell.text = label
+
+            if label == "Docker Scout reference URL" and _is_http_url(reference_url):
+                _add_hyperlink(value_cell.paragraphs[0], value, reference_url)
+            else:
+                value_cell.text = value
+
+            _format_cve_detail_row(label_cell, value_cell, label)
+
+    for row in table.rows:
+        if row.cells[0]._tc is row.cells[1]._tc:
+            row.cells[0].width = Emu(available_width)
+        else:
+            row.cells[0].width = label_width
+            row.cells[1].width = value_width
+
+        for cell in row.cells:
+            cell.vertical_alignment = WD_CELL_VERTICAL_ALIGNMENT.TOP
+
+    reference_paragraph._p.addprevious(table._tbl)
+
+
+def _bracket_title(value: Any) -> str:
+    if not isinstance(value, str) or not value.strip():
+        return "-"
+    title = value.strip()
+    if title == "-":
+        return "-"
+    if title.startswith("[") and title.endswith("]"):
+        return title
+    return f"[{title}]"
+
+
+def _format_cve_package_header(cell) -> None:
+    _set_cell_shading(cell, "DCE4F8")
+    _set_cell_padding(cell)
+    for paragraph in cell.paragraphs:
+        for run in paragraph.runs:
+            run.bold = True
+            run.font.color.rgb = RGBColor(0, 0, 0)
+            run.font.size = Pt(10)
+
+
+def _format_cve_finding_header(cell) -> None:
+    _set_cell_shading(cell, "DCE4F8")
+    _set_cell_padding(cell)
+    for paragraph in cell.paragraphs:
+        for run in paragraph.runs:
+            run.bold = True
+            run.font.color.rgb = RGBColor(0, 0, 0)
+            run.font.size = Pt(10)
+
+
+def _format_cve_detail_row(label_cell, value_cell, label: str) -> None:
+    _set_cell_shading(label_cell, "E7E6E6")
+    _set_cell_shading(value_cell, "FFFFFF")
+
+    _set_cell_padding(label_cell)
+    _set_cell_padding(value_cell)
+
+    for cell in (label_cell, value_cell):
+        cell.vertical_alignment = WD_CELL_VERTICAL_ALIGNMENT.TOP
+        for paragraph in cell.paragraphs:
+            paragraph.paragraph_format.keep_together = False
+            for run in paragraph.runs:
+                run.font.size = Pt(10)
+
+    for run in label_cell.paragraphs[0].runs:
+        run.bold = True
+
+    if label == "Docker Scout reference URL":
+        for paragraph in value_cell.paragraphs:
+            for run in paragraph.runs:
+                run.font.size = Pt(10)
+
+
+def _set_cell_padding(cell) -> None:
+    properties = cell._tc.get_or_add_tcPr()
+    margins = properties.first_child_found_in("w:tcMar")
+    if margins is None:
+        margins = OxmlElement("w:tcMar")
+        properties.append(margins)
+    for side in ("top", "start", "bottom", "end"):
+        margin = margins.find(qn(f"w:{side}"))
+        if margin is None:
+            margin = OxmlElement(f"w:{side}")
+            margins.append(margin)
+        margin.set(qn("w:w"), "80")
+        margin.set(qn("w:type"), "dxa")
+
+
+def _set_cve_table_borders(table) -> None:
+    properties = table._tbl.tblPr
+    borders = properties.first_child_found_in("w:tblBorders")
+    if borders is None:
+        borders = OxmlElement("w:tblBorders")
+        properties.append(borders)
+    for edge in ("top", "start", "bottom", "end", "insideH", "insideV"):
+        border = borders.find(qn(f"w:{edge}"))
+        if border is None:
+            border = OxmlElement(f"w:{edge}")
+            borders.append(border)
+        border.set(qn("w:val"), "single")
+        border.set(qn("w:sz"), "4")
+        border.set(qn("w:space"), "0")
+        border.set(qn("w:color"), "000000")
+
+
+def _display_cve_value(value: Any) -> str:
+    if value is None or value == "":
+        return "Not available"
+    return str(value)
+
+
+def _display_optional_cve_metadata(value: Any) -> str:
+    """Display a dash for missing title/CVSS metadata without changing source data."""
+    if value is None or (isinstance(value, str) and not value.strip()):
+        return "-"
+    return str(value)
+
+
+def _is_http_url(value: Any) -> bool:
+    return isinstance(value, str) and value.strip().casefold().startswith(
+        ("https://", "http://")
+    )
+
+
+def _add_hyperlink(paragraph, display_text: str, url: str) -> None:
+    """Add a clickable external hyperlink with black, non-underlined text."""
+    relationship_id = paragraph.part.relate_to(
+        url,
+        RELATIONSHIP_TYPE.HYPERLINK,
+        is_external=True,
+    )
+    hyperlink = OxmlElement("w:hyperlink")
+    hyperlink.set(qn("r:id"), relationship_id)
+    hyperlink.set(qn("w:history"), "1")
+
+    run_element = OxmlElement("w:r")
+    hyperlink.append(run_element)
+    paragraph._p.append(hyperlink)
+
+    hyperlink_run = Run(run_element, paragraph)
+    hyperlink_run.text = display_text
+    hyperlink_run.font.size = Pt(10)
+    hyperlink_run.font.color.rgb = RGBColor(0, 0, 0)
+    hyperlink_run.font.underline = False
 
 
 def _enable_toc_update(document) -> None:

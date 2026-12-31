@@ -10,7 +10,8 @@ This automation combines these steps into a Python program and generates a Word 
 
 ## 2. Program Workflow
 
-The program consists of seven phases:
+The workflow is organized into nine phases. Phase 8 is planned and is not
+implemented yet; the existing report generation remains Phase 9.
 
 | Phase | Description |
 |---|---|
@@ -20,7 +21,9 @@ The program consists of seven phases:
 | Phase 4: Compare Filesystems | Identifies added, deleted, modified, and unchanged files. Results are saved in JSON format. |
 | Phase 5: Format Modified Code Files | Copies modified JavaScript and JSON files and formats the copies using Prettier. |
 | Phase 6: Compare Formatted Code | Compares formatted JavaScript and JSON files, detects moved JSON lines, and generates `.diff` files with movement metadata. |
-| Phase 7: Generate Word Report | Generates a Word report containing filesystem changes and detailed JavaScript and JSON comparisons. |
+| Phase 7: Analyse CVE Changes | Scans the existing image TAR archives with Docker Scout, saves SARIF results, and records complete package-level findings for both versions alongside the comparison categories. |
+| Phase 8: Compare Package Changes | Planned; not implemented yet. |
+| Phase 9: Generate Word Report | Generates a Word report containing filesystem and detailed JavaScript/JSON comparisons, plus separate previous/latest CVE scan overviews and package-grouped, two-column CVE tables with clickable Docker Scout references. |
 
 ### JSON Moved-Line Detection
 
@@ -36,6 +39,7 @@ JavaScript comparison continues to use Python's `difflib`.
 |---|---|
 | Python | Main programming language used to coordinate the automation. |
 | Docker | Downloads images and exports their filesystems. |
+| Docker Scout | Scans the existing Docker image archives for CVEs and outputs SARIF. |
 | Requests | Retrieves Google's release notes webpage. |
 | BeautifulSoup | Extracts version information and SHA256 digests from the webpage. |
 | Packaging | Compares and sorts software version numbers. |
@@ -67,6 +71,7 @@ Before running the program, ensure the following are installed:
 
 - Python
 - Docker Desktop
+- Docker Scout CLI plugin (required for Phase 7)
 - Node.js and npm
 - Git (required for JSON moved-line comparison)
 
@@ -120,7 +125,7 @@ To automatically compare the latest two SGTM releases, run:
 python main.py
 ```
 
-This is the default behaviour. The program retrieves the latest two releases and proceeds through all seven phases without asking for manual version selection.
+This is the default behaviour. The program retrieves the latest two releases and runs the implemented workflow without asking for manual version selection. Phase 8 is currently planned but skipped.
 
 ### Manually select versions
 
@@ -138,7 +143,7 @@ The program will:
 4. Prompt you to select the newer version.
 5. Validate that the selected versions are different and that the older version is lower than the newer version.
 6. Ask for confirmation before proceeding.
-7. Execute all seven phases using the selected versions.
+7. Execute the implemented phases using the selected versions. Phase 8 is currently planned but skipped.
 
 ### Run individual phases
 
@@ -152,7 +157,8 @@ Individual phases can also be executed using the available command-line options:
 | `python main.py --compare-filesystems` | Runs Phase 4. |
 | `python main.py --format-changed-js` | Runs Phase 5. |
 | `python main.py --compare-code` | Runs Phase 6. |
-| `python main.py --generate-document` | Runs Phase 7. |
+| `python main.py --analyse-cve-changes` | Runs Phase 7 using the existing release context and TAR archives. |
+| `python main.py --generate-document` | Runs Phase 9. |
 
 **Note:** Individual phases require their necessary input files from earlier phases. Running an individual phase does not automatically execute its prerequisite phases.
 
@@ -167,6 +173,7 @@ The program generates the following outputs during execution:
 | `formatted/` | Formatted copies of modified JavaScript and JSON files. |
 | `output/directory_comparisons/` | JSON filesystem comparison results. |
 | `output/code_diffs/` | Generated code difference files and JSON moved-line metadata. |
+| `output/cve_changes/` | Per-release Docker Scout SARIF results and `cve_comparison.json`. |
 | `output/` | Generated Word comparison report. |
 
 Generated folders are excluded from Git because they can be recreated by running the automation.
@@ -175,6 +182,7 @@ Generated folders are excluded from Git because they can be recreated by running
 
 - **Version Selection:** By default, the program compares the latest two SGTM releases. The `--select-versions` option allows manual selection of two available releases.
 - **Exact Version Identification:** SHA256 digests identify the exact Docker images being compared.
+- **CVE Analysis:** Phase 7 scans the already-downloaded image TAR archives and requires Docker Scout to be available through the Docker CLI. It does not pull images. Phase 9 reports each image digest, severity counts, and all findings with available affected-range, CVSS, description, and Docker Scout reference details. Image size, platform, and package count are omitted because the saved SARIF does not reliably provide them.
 - **No Application Startup:** Temporary containers are created only to export their filesystems. The SGTM application itself is not started.
 - **Preserving Original Files:** Original extracted JavaScript and JSON files remain unchanged during formatting. Prettier operates on separate copies.
 - **JSON Moved-Line Detection:** Git diff identifies potential moved lines, while JSON-aware validation checks the parent path, property name, and value before classifying them as harmless movements.

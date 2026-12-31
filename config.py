@@ -9,6 +9,7 @@ DOCKER_IMAGES_DIR = Path(__file__).resolve().parent / "docker_images"
 EXTRACTED_DIR = Path(__file__).resolve().parent / "extracted"
 TEMP_DIR = Path(__file__).resolve().parent / "temp"
 COMPARISON_OUTPUT_DIR = Path(__file__).resolve().parent / "output"
+CVE_CHANGES_DIR = COMPARISON_OUTPUT_DIR / "cve_changes"
 FORMATTED_DIR = Path(__file__).resolve().parent / "formatted"
 CODE_DIFFS_DIR = COMPARISON_OUTPUT_DIR / "code_diffs"
 EXCLUDED_DIRECTORIES = ["node_modules"]

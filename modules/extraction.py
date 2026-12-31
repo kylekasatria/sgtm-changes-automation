@@ -10,6 +10,7 @@ import uuid
 from pathlib import Path
 
 from config import DOCKER_IMAGES_DIR, EXTRACTED_DIR, TEMP_DIR
+from modules.docker_manager import get_image_archive_path
 from modules.release_notes import Release
 
 logger = logging.getLogger(__name__)
@@ -56,8 +57,8 @@ def extract_release_filesystems(
                 staging_directory / destination.name for destination in destinations
             ]
             for release, staged_destination in zip(releases, staged_destinations):
-                archive_path = (
-                    image_archive_directory / f"gtm-{release.version}.tar"
+                archive_path = get_image_archive_path(
+                    release, image_archive_directory
                 )
                 if not archive_path.is_file():
                     raise FilesystemExtractionError(

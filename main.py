@@ -17,15 +17,18 @@ from config import (
     CODE_DIFFS_DIR,
     COMPARISON_OUTPUT_DIR,
     COMPARISON_REPORTS_DIR,
+    CVE_CHANGES_DIR,
     DOCUMENT_REVISION,
     DOCKER_IMAGES_DIR,
     EXTRACTED_DIR,
     FORMATTED_DIR,
 )
+from modules.cve_analyser import CVEAnalysisError, analyse_cve_changes
 from modules.docker_manager import (
     DockerManagerError,
     download_and_save_images,
     ensure_docker_running,
+    get_image_archive_path,
     shutdown_docker_desktop,
 )
 from modules.extraction import (
@@ -150,15 +153,17 @@ def _is_retryable_phase_error(phase_number: int, error: Exception) -> bool:
         if "could not read formatted javascript" not in error_text:
             return False
 
-    if phase_number == 7 and isinstance(error, DocumentGenerationError):
+    if phase_number == 9 and isinstance(error, DocumentGenerationError):
         if "could not generate word report" not in error_text:
             return False
 
+    if phase_number == 7 and not isinstance(error, CVEAnalysisError):
+        return False
     if phase_number == 4 and not isinstance(error, DirectoryComparisonError):
         return False
     if phase_number == 6 and not isinstance(error, CodeComparisonError):
         return False
-    if phase_number == 7 and not isinstance(error, DocumentGenerationError):
+    if phase_number == 9 and not isinstance(error, DocumentGenerationError):
         return False
     if phase_number == 5:
         if not isinstance(error, JavaScriptFormattingError) or not error.retry_safe:
@@ -168,7 +173,7 @@ def _is_retryable_phase_error(phase_number: int, error: Exception) -> bool:
     while cause is not None:
         if phase_number == 1 and isinstance(cause, requests.RequestException):
             return True
-        if phase_number in (2, 3) and isinstance(
+        if phase_number in (2, 3, 7) and isinstance(
             cause, subprocess.CalledProcessError
         ):
             return "docker rm" not in error_text
@@ -415,56 +420,69 @@ def _run_workflow() -> int:
         "--select-versions",
         action="store_true",
         help=(
-            "Interactively select two releases before running all seven phases. "
+            "Interactively select two releases before running the complete workflow. "
             "Without this option, the latest two releases are selected."
         ),
     )
     phase_arguments = (
         (
+            1,
             "get_release_info",
             "--get-release-info",
             "Retrieve the latest two releases and save their image metadata.",
         ),
         (
+            2,
             "download_images",
             "--download-images",
             "Pull the latest two images and save them as TAR archives.",
         ),
         (
+            3,
             "extract_filesystems",
             "--extract-filesystems",
             "Export and extract the latest two image filesystems without starting containers.",
         ),
         (
+            4,
             "compare_filesystems",
             "--compare-filesystems",
             "Compare extracted files and report only changes.",
         ),
         (
+            5,
             "format_changed_js",
             "--format-changed-js",
             "Format modified JavaScript and JSON files into separate versioned copies.",
         ),
         (
+            6,
             "compare_code",
             "--compare-code",
             "Compare formatted JavaScript and JSON copies and save unified diffs.",
         ),
         (
+            7,
+            "analyse_cve_changes",
+            "--analyse-cve-changes",
+            "Scan the existing image archives and compare package-level CVE findings.",
+        ),
+        (
+            9,
             "generate_document",
             "--generate-document",
             "Generate a Word report from the comparison JSON and code diffs.",
         ),
     )
-    for attribute, option, help_text in phase_arguments:
+    for _, attribute, option, help_text in phase_arguments:
         parser.add_argument(option, action="store_true",
                             help=help_text, dest=attribute)
     arguments = parser.parse_args()
 
     selected_phases = [
-        phase
-        for phase, phase_argument in enumerate(phase_arguments, start=1)
-        if getattr(arguments, phase_argument[0])
+        phase_number
+        for phase_number, attribute, _, _ in phase_arguments
+        if getattr(arguments, attribute)
     ]
     if len(selected_phases) > 1:
         parser.error("Select only one individual phase argument.")
@@ -479,6 +497,7 @@ def _run_workflow() -> int:
     )
 
     releases: tuple[Release, Release] | None = None
+    archive_paths: list[Path] | None = None
     if run_all or selected_phase == 1:
         logging.info("========== Phase 1: Retrieve release information ==========")
 
@@ -530,6 +549,18 @@ def _run_workflow() -> int:
             logging.error("Phase 2 failed: %s", error)
             return 1
 
+    if selected_phase == 7:
+        try:
+            releases = _load_release_context()
+            if releases is None:
+                raise ValueError(
+                    f"Digest-pinned release metadata is missing: "
+                    f"{RELEASE_CONTEXT_PATH}. Run Phase 1 before Phase 7."
+                )
+        except ValueError as error:
+            logging.error("Phase 7 failed: %s", error)
+            return 1
+
     if selected_phase == 3 and releases is None:
         try:
             releases = _load_release_context()
@@ -553,7 +584,7 @@ def _run_workflow() -> int:
         except ValueError as error:
             logging.error("Phase %d failed: %s", selected_phase, error)
             return 1
-    elif selected_phase in (5, 6, 7):
+    elif selected_phase in (5, 6, 9):
         try:
             versions = _versions_from_release_context()
             if versions is None:
@@ -762,12 +793,52 @@ def _run_workflow() -> int:
         logging.info("Phase 6 completed successfully.")
 
     if run_all or selected_phase == 7:
+        if releases is None:
+            logging.error("Phase 7 failed: release information is unavailable.")
+            return 1
+        if archive_paths is None:
+            latest, previous = releases
+            archive_paths = [
+                get_image_archive_path(latest),
+                get_image_archive_path(previous),
+            ]
+        if len(archive_paths) != 2:
+            logging.error(
+                "Phase 7 failed: expected two existing Docker image archives."
+            )
+            return 1
+        latest, previous = releases
+        logging.info("========== Phase 7: Analyse CVE changes ==========")
+
+        def analyse_cves():
+            ensure_docker_running()
+            return analyse_cve_changes(
+                previous,
+                latest,
+                archive_paths[1],
+                archive_paths[0],
+            )
+
+        try:
+            cve_comparison = retry_phase(7, analyse_cves)
+        except (CVEAnalysisError, DockerManagerError) as error:
+            logging.error("Phase 7 failed: %s", error)
+            return 1
+        logging.info(
+            "CVE findings: %d new, %d fixed, %d unchanged",
+            len(cve_comparison.new_findings),
+            len(cve_comparison.fixed_findings),
+            len(cve_comparison.unchanged_findings),
+        )
+        logging.info("Phase 7 completed successfully.")
+
+    if run_all or selected_phase == 9:
         if versions is None:
             logging.error(
-                "Phase 7 failed: version information is unavailable.")
+                "Phase 9 failed: version information is unavailable.")
             return 1
         previous_version, latest_version = versions
-        logging.info("========== Phase 7: Generate Word report ==========")
+        logging.info("========== Phase 9: Generate Word report ==========")
         comparison_name = f"{previous_version}_to_{latest_version}"
         output_path = COMPARISON_OUTPUT_DIR / (
             f"sgtm-changes {previous_version} to {latest_version} "
@@ -775,34 +846,42 @@ def _run_workflow() -> int:
         )
         report_path = COMPARISON_REPORTS_DIR / f"{comparison_name}.json"
         diff_directory = CODE_DIFFS_DIR / comparison_name
+        cve_comparison_path = CVE_CHANGES_DIR / "cve_comparison.json"
         if not report_path.is_file():
             logging.error(
-                "Phase 7 requires the Phase 4 comparison report, but it is missing: %s",
+                "Phase 9 requires the Phase 4 comparison report, but it is missing: %s",
                 report_path,
             )
             return 1
         if not diff_directory.is_dir():
             logging.error(
-                "Phase 7 requires the Phase 6 code diff output, but it is missing: %s",
+                "Phase 9 requires the Phase 6 code diff output, but it is missing: %s",
                 diff_directory,
+            )
+            return 1
+        if not cve_comparison_path.is_file():
+            logging.error(
+                "Phase 9 requires the Phase 7 CVE comparison, but it is missing: %s",
+                cve_comparison_path,
             )
             return 1
         try:
             document_path = retry_phase(
-                7,
+                9,
                 lambda: generate_comparison_document(
                     report_path,
                     diff_directory,
                     previous_version,
                     latest_version,
                     output_path,
+                    cve_comparison_path=cve_comparison_path,
                 ),
             )
         except DocumentGenerationError as error:
-            logging.error("Phase 7 failed: %s", error)
+            logging.error("Phase 9 failed: %s", error)
             return 1
         logging.info("Word report successfully generated: %s", document_path)
-        logging.info("Phase 7 completed successfully.")
+        logging.info("Phase 9 completed successfully.")
 
     return 0
 

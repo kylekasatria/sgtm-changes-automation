@@ -133,7 +133,7 @@ def download_and_save_images(
             f"Could not create archive directory {output_directory}: {error}"
         ) from error
     archive_paths = [
-        output_directory / f"gtm-{release.version}.tar" for release in releases
+        get_image_archive_path(release, output_directory) for release in releases
     ]
 
     if len(set(archive_paths)) != len(archive_paths):
@@ -189,6 +189,13 @@ def download_and_save_images(
         logger.debug("Saved Docker image archive: %s", archive_path)
 
     return archive_paths
+
+
+def get_image_archive_path(
+    release: Release, output_directory: Path = DOCKER_IMAGES_DIR
+) -> Path:
+    """Resolve the existing TAR archive path for one SGTM release."""
+    return output_directory / f"gtm-{release.version}.tar"
 
 
 def _run_docker(command: list[str]) -> None:
